@@ -264,6 +264,11 @@
         else { item.status = 'stopped'; item.pm = run.pm; save(); render(); break; }
         save(); render();
         void code;
+        // 4. press done and Submit Design, then Design Sticker and Brush for the next one
+        if (S.settings.autoNext !== false) {
+          run.state = 'auto-next'; renderBar();
+          if (!(await autoNext(pending().length > 0))) toast('Could not submit and open a new sticker by itself. Finish it on the phone and drawing carries on.');
+        }
       }
     } catch (e) {
       if (e !== 'stop') toast(e && e.message ? e.message : String(e));
@@ -272,6 +277,67 @@
     S.items.forEach(function (i) { if (i.status === 'drawing') i.status = 'stopped'; });
     save(); render();
   }
+  /* ---------- submitting and starting the next sticker ---------- */
+
+  // HeyTea's screens, read from the phone's UI tree (uiautomator): its buttons carry their labels as text or
+  // content-desc, apart from the brush toolbar's checkmark, which sits at the right end of the Brush / Eraser row
+  async function readUi() {
+    var xml = await invoke('ui_dump', { serial: device.serial });
+    var doc = new DOMParser().parseFromString(xml, 'text/xml');
+    return Array.prototype.map.call(doc.getElementsByTagName('node'), function (n) {
+      var b = (n.getAttribute('bounds') || '').match(/-?\d+/g) || [0, 0, 0, 0];
+      return { text: n.getAttribute('text') || '', desc: n.getAttribute('content-desc') || '', cls: n.getAttribute('class') || '',
+        click: n.getAttribute('clickable') === 'true', en: n.getAttribute('enabled') !== 'false', b: b.map(Number) };
+    });
+  }
+  function labelled(ui, label) {
+    return ui.filter(function (n) { return n.desc === label && n.click; })[0] || ui.filter(function (n) { return n.text === label; })[0] || null;
+  }
+  function centre(n) { return [Math.round((n.b[0] + n.b[2]) / 2), Math.round((n.b[1] + n.b[3]) / 2)]; }
+  function tapAt(xy) { return invoke('tap', { serial: device.serial, x: xy[0], y: xy[1] }); }
+  // HeyTea's flow after a drawing, one screen at a time:
+  //   brush toolbar → ✓ → canvas → Submit Design → "Submit Design" sheet → Confirm Submission → My Designs
+  //   → Design Sticker → blank canvas (Submit Design greyed out) → Brush
+  // With more = false it stops on My Designs after the submit. Resolves true when done, false if it gets stuck.
+  async function autoNext(more) {
+    var confirmed = false, stuck = 0, t0 = Date.now();
+    while (Date.now() - t0 < 120000) {
+      if (run.stopReq) throw 'stop';
+      var ui = null;
+      try { ui = await readUi(); } catch (e) { /* mid-animation: try again */ }
+      if (ui) {
+        var eraser = ui.filter(function (n) { return n.text === 'Eraser'; })[0];
+        // the canvas's Submit Design button (the sheet's title has the same text but no content-desc);
+        // it is greyed out (enabled="false") while the canvas is blank
+        var submit = ui.filter(function (n) { return n.desc === 'Submit Design'; })[0];
+        var confirm = labelled(ui, 'Confirm Submission');
+        var designNew = labelled(ui, 'Design Sticker');
+        var act = null;
+        if (confirm) { act = confirm; confirmed = true; }
+        else if (eraser) {
+          // the checkmark: the right-most image on the Brush / Eraser row
+          var cy = (eraser.b[1] + eraser.b[3]) / 2;
+          act = ui.filter(function (n) { return /ImageView/.test(n.cls) && n.b[0] > eraser.b[2] && n.b[1] <= cy && n.b[3] >= cy; })
+            .sort(function (a, b) { return b.b[0] - a.b[0]; })[0] || null;
+        } else if (submit && submit.en && !confirmed) act = submit;
+        else if (submit && !submit.en) {
+          // a blank canvas: pick the Brush and hand back to the drawing loop
+          var brush = labelled(ui, 'Brush');
+          if (brush) { await tapAt(centre(brush)); await sleep(1500); return true; }
+        } else if (designNew) {
+          // on My Designs without having confirmed: the drawing was not submitted, so leave it to the person
+          if (!confirmed) return false;
+          if (!more) return true;
+          act = designNew;
+        }
+        if (act) { stuck = 0; await tapAt(centre(act)); }
+        else if (++stuck >= 4 && confirmed) { stuck = 0; await tapAt([-1, -1]); }   // an unknown screen after submitting: go back
+      }
+      await sleep(1500);
+    }
+    return false;
+  }
+
   function waitOrStop(ms) {
     return new Promise(function (resolve) {
       var t0 = Date.now();
@@ -566,6 +632,7 @@
       case 'preparing': main.textContent = 'Getting the picture ready…'; sub.textContent = item && item._busy ? item._busy : ''; break;
       case 'need-empty': main.textContent = 'Waiting for an empty canvas'; sub.textContent = 'Save the last sticker in HeyTea, then start a new one with the Brush picked. Drawing starts by itself.'; skipB.hidden = false; break;
       case 'stopping': main.textContent = 'Stopping…'; sub.textContent = ''; break;
+      case 'auto-next': main.textContent = 'Submitting the sticker…'; sub.textContent = pending().length ? 'Then opening a new sticker with the Brush for the next picture.' : 'That was the last picture in the queue.'; break;
       default:
         fill.style.width = (run.pm / 10) + '%';
         pauseB.hidden = false;
@@ -656,7 +723,8 @@
   // settings
   $('#settings-btn').addEventListener('click', openSettings);
   $('#phone-chip').addEventListener('click', openSettings);
-  function openSettings() { $('#adb-path').value = S.settings.adb || ''; renderLineupNote(); $('#settings').showModal(); }
+  function openSettings() { $('#adb-path').value = S.settings.adb || ''; $('#auto-next').checked = S.settings.autoNext !== false; renderLineupNote(); $('#settings').showModal(); }
+  $('#auto-next').addEventListener('change', function () { S.settings.autoNext = this.checked; save(); });
   $('#adb-path').addEventListener('change', function () { S.settings.adb = this.value.trim(); save(); initAdb(); });
   $('#lineup-btn').addEventListener('click', async function () {
     if (!device) { toast('Connect the phone first.'); return; }
@@ -683,7 +751,7 @@
   function toast(msg) { var t = $('#toast'); t.textContent = msg; t.classList.add('is-on'); clearTimeout(toastT); toastT = setTimeout(function () { t.classList.remove('is-on'); }, 3200); }
 
   // for inspecting the app from the WebView2 devtools (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=...)
-  window.__sd = { S: S, run: run, render: render, planLoop: planLoop, planned: planned, planKey: planKey, effective: effective, get planning() { return planning; }, get device() { return device; } };
+  window.__sd = { S: S, run: run, render: render, planLoop: planLoop, planned: planned, planKey: planKey, effective: effective, readUi: readUi, autoNext: autoNext, get planning() { return planning; }, get device() { return device; } };
 
   /* ---------- start up ---------- */
 
