@@ -223,6 +223,8 @@ label.btn:focus-within { outline: 1px solid var(--fg); outline-offset: 3px; }
 .sheet p { font-size: var(--step--1); color: var(--fg-2); line-height: 1.6; }
 .sheet small { font-size: var(--step--2); line-height: 1.5; }
 .sheet .field .btn { align-self: flex-start; }
+.sheet .check { display: flex; align-items: center; gap: 8px; font-size: var(--step--1); color: var(--fg); cursor: pointer; }
+.sheet .check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
 .sheet__actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 .toast {

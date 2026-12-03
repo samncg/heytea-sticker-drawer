@@ -196,6 +196,26 @@ fn start_job(app: AppHandle, state: State<AppState>, serial: String, script: Opt
     Ok(())
 }
 
+// the phone's UI tree (uiautomator's XML), to find HeyTea's buttons by their labels
+#[tauri::command]
+fn ui_dump(state: State<AppState>, serial: String) -> Result<String, String> {
+    let a = adb(&state)?;
+    let out = run(&a, &["-s", &serial, "shell", "uiautomator dump /sdcard/.heytea-ui.xml >/dev/null 2>&1 && cat /sdcard/.heytea-ui.xml"])?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    match text.find("<?xml") {
+        Some(i) => Ok(text[i..].to_string()),
+        None => Err("could not read the phone's screen layout".into()),
+    }
+}
+
+// tap a point on the screen, or press Back when x and y are negative
+#[tauri::command]
+fn tap(state: State<AppState>, serial: String, x: i32, y: i32) -> Result<(), String> {
+    let a = adb(&state)?;
+    let cmd = if x < 0 || y < 0 { "input keyevent KEYCODE_BACK".to_string() } else { format!("input tap {x} {y}") };
+    run(&a, &["-s", &serial, "shell", &cmd]).map(|_| ())
+}
+
 #[tauri::command]
 fn pause_job(state: State<AppState>, serial: String, on: bool) -> Result<(), String> {
     let a = adb(&state)?;
@@ -241,7 +261,7 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
-            set_adb, devices, screenshot, screen_dpi, phone_progress, start_job, pause_job, stop_job, load_state, save_state
+            set_adb, devices, screenshot, screen_dpi, phone_progress, start_job, pause_job, stop_job, load_state, save_state, ui_dump, tap
         ])
         .run(tauri::generate_context!())
         .expect("error while running the app");
