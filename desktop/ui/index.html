@@ -133,6 +133,14 @@
         <label class="check"><input type="checkbox" id="auto-next"> Submit it, then open a new sticker for the next one</label>
         <small class="muted">Presses the checkmark, Submit Design and Confirm Submission, then Design Sticker and Brush.</small>
       </div>
+      <label class="field">
+        <span class="field__label">How lines are drawn</span>
+        <select id="pen-method">
+          <option value="mo">Aimed touches (exact lines, faster)</option>
+          <option value="on">Touches along each line</option>
+        </select>
+        <small class="muted">Aimed touches overshoot each line so HeyTea's smoothing lands exactly on it. Touches along each line never leave it and take about twice as long. Applies from the next picture drawn.</small>
+      </label>
       <div class="sheet__actions"><button class="btn btn--primary" value="ok">Done</button></div>
     </form>
   </dialog>

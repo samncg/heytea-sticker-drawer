@@ -1205,7 +1205,7 @@
       L.push('sleep ' + d);
     });
   }
-  // Ph: phone settings { rx, ry, rw, rh, method: 'sw'|'mo'|'fe', dur, ex, ey, tx, ty, ex2, tx2, sd, pt, tdev, mx, my, scw, sch, mc }
+  // Ph: phone settings { rx, ry, rw, rh, method: 'sw'|'mo'|'on'|'fe', dur, ex, ey, tx, ty, ex2, tx2, sd, pt, tdev, mx, my, scw, sch, mc }
   // canvas edges on screen, tool sizes, how the pen moves, tool buttons, and the raw touch device for 'fe'
   var PHONE_DEFAULTS = {
     rx: 100, ry: 600, rw: 880, rh: 880, pen: 6, esz: 8, method: 'mo', dur: 100,
@@ -1246,6 +1246,31 @@
     }
     L.push('input motionevent UP ' + pen[0] + ' ' + pen[1]);
   }
+  /*
+   * 'on': motion events that never leave the line. Each event moves the pen halfway to the finger, so touching
+   * down at A and sending k events at B draws all but 1/2^k of the line (measured on a canvas of 33,000 strokes:
+   * 1/2, 3/4, 7/8, 15/16). A long line is drawn as two halves instead, each one press, one event at the far end
+   * and a lift, which covers exactly half: 6 events for any length. Each event is read on its own, so a slow,
+   * busy canvas loses nothing (swipes lose most of every line there).
+   */
+  function along(L, pts, Ph) {
+    var tol = Math.max(1, 0.25 * (+Ph.pen || 6));
+    function ev(t, a) { L.push('input motionevent ' + t + ' ' + a[0] + ' ' + a[1]); }
+    var q = pts.filter(function (a, i) { return !i || a[0] !== pts[i - 1][0] || a[1] !== pts[i - 1][1]; });
+    if (q.length === 2) {
+      var a = q[0], b = q[1], k = Math.max(1, Math.ceil(Math.log2(Math.hypot(b[0] - a[0], b[1] - a[1]) / tol)));
+      if (k > 4) { ev('DOWN', a); ev('MOVE', b); ev('UP', b); ev('DOWN', b); ev('MOVE', a); ev('UP', a); return; }
+      ev('DOWN', a); for (var j = 0; j < k; j++) ev('MOVE', b); ev('UP', b); return;
+    }
+    var pen = q[0].slice();
+    ev('DOWN', q[0]);
+    for (var i = 1; i < q.length; i++) {
+      for (var n = 0; n < 12 && Math.hypot(q[i][0] - pen[0], q[i][1] - pen[1]) >= tol; n++) {
+        ev('MOVE', q[i]); pen[0] += (q[i][0] - pen[0]) / 2; pen[1] += (q[i][1] - pen[1]) / 2;
+      }
+    }
+    ev('UP', q[q.length - 1]);
+  }
   function script(strokes, W, H, Ph) {
     function X(p) { return Math.round(inX(Ph, Ph.rx + (p[0] + 0.5) / W * Ph.rw)); }
     function Y(p) { return Math.round(inY(Ph, Ph.ry + (p[1] + 0.5) / H * Ph.rh)); }
@@ -1262,12 +1287,12 @@
     function flushDots() {
       if (!run.length) return;
       var a = run[0], b = run[run.length - 1];
-      if (run.length > 1 && (a[0] !== b[0] || a[1] !== b[1])) aimed(L, [a, b], Ph);
+      if (run.length > 1 && (a[0] !== b[0] || a[1] !== b[1])) (Ph.method === 'on' ? along : aimed)(L, [a, b], Ph);
       else { var d = a[0] + 2 < sw - 1 ? 2 : -2; L.push('input motionevent DOWN ' + a[0] + ' ' + a[1], 'input motionevent MOVE ' + (a[0] + d) + ' ' + a[1], 'input motionevent UP ' + (a[0] + d / 2) + ' ' + a[1]); }
       for (var k = 0; k < run.length; k++) L.push(STROKE_END);
       run = [];
     }
-    var L = HEAD.concat(['# HeyTea sticker auto-draw: ' + strokes.length + ' strokes' + (Ph.method === 'sw' ? ', each line there and back' : Ph.method === 'mo' ? ', lines as aimed motion events' : '')]), tool = 0, sid = 0;
+    var L = HEAD.concat(['# HeyTea sticker auto-draw: ' + strokes.length + ' strokes' + (Ph.method === 'sw' ? ', each line there and back' : Ph.method === 'mo' ? ', lines as aimed motion events' : Ph.method === 'on' ? ', lines as motion events along each line' : '')]), tool = 0, sid = 0;
     // start with the brush: a run that begins with the eraser picked would erase its first tile instead
     if (Ph.tx || Ph.ty || (Ph.tx2 || '').trim()) toolSwitch(0, L, Ph);
     strokes.forEach(function (p) {
@@ -1276,10 +1301,10 @@
       if (Ph.method === 'fe') {
         fstroke(L, fpts(p, W, H, Ph), (sid++) % 60000 + 1, Ph);
         if (moves) fstroke(L, fpts(back, W, H, Ph), (sid++) % 60000 + 1, Ph);
-      } else if (Ph.method === 'mo') {
+      } else if (Ph.method === 'mo' || Ph.method === 'on') {
         if (!moves) { dotRun(X(p[0]), Y(p[0])); return; }
         flushDots();
-        aimed(L, p.map(function (q) { return [X(q), Y(q)]; }), Ph);
+        (Ph.method === 'on' ? along : aimed)(L, p.map(function (q) { return [X(q), Y(q)]; }), Ph);
       }
       else if (p.length === 1) swipe(p[0], p[0]);
       else for (var j = 1; j < p.length; j++) {
@@ -1301,6 +1326,7 @@
         var ya = Math.round(Ph.ry + Ph.rh * y), xa = Math.round(Ph.rx + Ph.rw * a), xb = Math.round(Ph.rx + Ph.rw * b);
         // drawn like the drawing's lines (HeyTea cuts the end off a stroke otherwise)
         if (Ph.method === 'mo') aimed(L, [[xa, ya], [xb, ya]], Ph);
+        else if (Ph.method === 'on') along(L, [[xa, ya], [xb, ya]], Ph);
         else L.push('input swipe ' + xa + ' ' + ya + ' ' + xb + ' ' + ya + ' 200', 'input swipe ' + xb + ' ' + ya + ' ' + xa + ' ' + ya + ' 200');
       }
     }

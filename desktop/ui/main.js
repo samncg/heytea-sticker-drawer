@@ -148,7 +148,8 @@
   function strokesOf(res) { return res.strokes.map(function (s) { var p = s.p.slice(); if (s.er) p.er = 1; return p; }); }
   function phoneSettings() {
     var Ph = S.lineup && S.lineup.Ph ? Object.assign({}, S.lineup.Ph) : Object.assign({}, E.PHONE_DEFAULTS, { rx: 213, ry: 509, rw: 1015, rh: 1428, scw: 1440, sch: 3200, pen: 10.5, esz: 10.5, tx: 561, ty: 2657, ex: 879, ey: 2657 });
-    Ph.method = 'mo';
+    // 'mo': aimed motion events, exact lines but the finger overshoots them; 'on': motion events along each line
+    Ph.method = S.settings.penMethod === 'on' ? 'on' : 'mo';
     return Ph;
   }
   function scriptFor(item) { var p = item._plan; return E.script(strokesOf(p.res), p.res.W, p.res.H, phoneSettings()); }
@@ -723,8 +724,14 @@
   // settings
   $('#settings-btn').addEventListener('click', openSettings);
   $('#phone-chip').addEventListener('click', openSettings);
-  function openSettings() { $('#adb-path').value = S.settings.adb || ''; $('#auto-next').checked = S.settings.autoNext !== false; renderLineupNote(); $('#settings').showModal(); }
+  function openSettings() { $('#adb-path').value = S.settings.adb || ''; $('#auto-next').checked = S.settings.autoNext !== false; $('#pen-method').value = S.settings.penMethod === 'on' ? 'on' : 'mo'; renderLineupNote(); $('#settings').showModal(); }
   $('#auto-next').addEventListener('change', function () { S.settings.autoNext = this.checked; save(); });
+  $('#pen-method').addEventListener('change', function () {
+    S.settings.penMethod = this.value; save();
+    // swipes take longer, so the time estimates change with the method
+    S.items.forEach(function (i) { if (i._plan && i._plan.res && !i._plan.failed) i._plan.est = estimateFor(i._plan.res); });
+    render();
+  });
   $('#adb-path').addEventListener('change', function () { S.settings.adb = this.value.trim(); save(); initAdb(); });
   $('#lineup-btn').addEventListener('click', async function () {
     if (!device) { toast('Connect the phone first.'); return; }
