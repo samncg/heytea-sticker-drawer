@@ -400,8 +400,8 @@
   // the bottom right; each tile gets all of its brush and eraser passes before the next one starts. Every
   // stroke stays inside its own tile, so a finished tile is never drawn over and no tile inherits stray ink
   // it can't erase. nt = 1 is one tile.
-  function sweep(g, W, H, dith, thr, B, E, nt, ps, Tin) {
-    var T = Tin || target(g, dith, thr), cov = new Float32Array(W * H), Kp = kern(B), Ke = kern(Math.max(E, 0.5)), out = [];
+  function sweep(g, W, H, dith, thr, B, E, nt, ps, Tin, covIn) {
+    var T = Tin || target(g, dith, thr), cov = covIn ? Float32Array.from(covIn) : new Float32Array(W * H), Kp = kern(B), Ke = kern(Math.max(E, 0.5)), out = [];
     var rad = Math.ceil(Math.max(B, E) / 2);
     // a tile must be wide enough to hold strokes that stay clear of its finished neighbours
     var n = Math.max(1, Math.min(nt || 1, Math.floor(Math.min(W, H) / (2 * rad + 2))));
@@ -453,6 +453,35 @@
     out.tiles = n;
     out.cov = cov;
     return out;
+  }
+  /*
+   * Vertical touch-up after a horizontal sweep drawn with one swipe per line ('ws'), as the old web page's
+   * drawings went: rows top to bottom, then columns left to right. A swipe stops 20-40 screen px short of its
+   * end (measured: 12 px on an 80 px line, about 30 on 280, 25-48 on 680), so the rows are re-drawn here with
+   * that shortfall, and a sweep over the columns (the picture transposed) fills the gaps and erases what is
+   * left over, starting from that coverage.
+   */
+  function vfix(g, W, H, dith, thr, B, E, rows, P, ps) {
+    var T = target(g, dith, thr), cov = new Float32Array(W * H), Kp = kern(B), Ke = kern(Math.max(E, 0.5)), k, q;
+    function stamp(x, y, K, er) {
+      for (k = 0; k < K.length; k++) {
+        var X = x + K[k][0], Y = y + K[k][1];
+        if (X >= 0 && X < W && Y >= 0 && Y < H) { q = Y * W + X; cov[q] = er ? cov[q] * (1 - K[k][2]) : 1 - (1 - cov[q]) * (1 - K[k][2]); }
+      }
+    }
+    rows.forEach(function (p) {
+      var a = p[0], b = p[p.length - 1], y = Math.round(a[1]), len = Math.abs(b[0] - a[0]), dir = b[0] >= a[0] ? 1 : -1;
+      var lenS = len * (P.rw || W) / W, short = len < 0.5 ? 0 : px(P, W, Math.min(35, 0.15 * lenS + 5));
+      var end = a[0] + dir * Math.max(0, len - short), K = p.er ? Ke : Kp;
+      for (var x = a[0]; dir > 0 ? x <= end + 1e-9 : x >= end - 1e-9; x += dir) stamp(Math.round(x), y, K, p.er);
+    });
+    var gT = new Float32Array(W * H), TT = new Float32Array(W * H), cT = new Float32Array(W * H);
+    for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) { var i = y * W + x, j = x * H + y; gT[j] = g[i]; TT[j] = T[i]; cT[j] = cov[i]; }
+    return sweep(gT, H, W, dith, thr, B, E, 1, ps, TT, cT).map(function (p) {
+      var r = p.map(function (pt) { return [pt[1], pt[0]]; });
+      tag(r, p.ty, p.er); r.pass = (p.pass || 0) + 100; r.vert = 1;
+      return r;
+    });
   }
   /*
    * Put a whole-picture plan into tile order: nt x nt tiles from the top left to the bottom right, each
@@ -584,7 +613,12 @@
     function line() { return edges(g, W, H, P.sen, P.min); }
     function er0() { return er ? erase(g, W, H, P.thr, P.hl, gp, md === 'c' ? gp / 2 : (gp - 1) / 2, P.min, esz) : []; }
     var S;
-    if (md === 'z' || md === 'w') S = tileOrder(sweep(g, W, H, md === 'z', P.thr, pen, esz, 1, P.ps), W, H, P.tn);
+    if ((md === 'z' || md === 'w') && P.vpass) {
+      // rows top to bottom across the whole width, then the vertical touch-up (see vfix)
+      var rows = sweep(g, W, H, md === 'z', P.thr, pen, esz, 1, P.ps);
+      S = rows.concat(vfix(g, W, H, md === 'z', P.thr, pen, esz, rows, P, 2));
+    }
+    else if (md === 'z' || md === 'w') S = tileOrder(sweep(g, W, H, md === 'z', P.thr, pen, esz, 1, P.ps), W, H, P.tn);
     else if (md === 'x' || md === 'y') S = pixels(g, W, H, md === 'x', P.thr, pen);
     else if (md === 'd') S = dots(g, W, H, Math.max(gp, pen * 1.3), pen, (255 - P.dth) / 255);
     else if (md === 'p') S = painter(g, W, H, gp, pen);
@@ -1205,7 +1239,7 @@
       L.push('sleep ' + d);
     });
   }
-  // Ph: phone settings { rx, ry, rw, rh, method: 'sw'|'mo'|'on'|'fe', dur, ex, ey, tx, ty, ex2, tx2, sd, pt, tdev, mx, my, scw, sch, mc }
+  // Ph: phone settings { rx, ry, rw, rh, method: 'sw'|'ws'|'pl'|'mo'|'on'|'fe', dur, ex, ey, tx, ty, ex2, tx2, sd, pt, tdev, mx, my, scw, sch, mc }
   // canvas edges on screen, tool sizes, how the pen moves, tool buttons, and the raw touch device for 'fe'
   var PHONE_DEFAULTS = {
     rx: 100, ry: 600, rw: 880, rh: 880, pen: 6, esz: 8, method: 'mo', dur: 100,
@@ -1251,25 +1285,27 @@
    * down at A and sending k events at B draws all but 1/2^k of the line (measured on a canvas of 33,000 strokes:
    * 1/2, 3/4, 7/8, 15/16). A long line is drawn as two halves instead, each one press, one event at the far end
    * and a lift, which covers exactly half: 6 events for any length. Each event is read on its own, so a slow,
-   * busy canvas loses nothing (swipes lose most of every line there).
+   * busy canvas loses nothing (swipes lose most of every line there). The finger lifts where the pen has got to,
+   * as with aimed events, never at the far end: lifting at the end and pressing again on the same spot left a
+   * handful of eraser strokes in a 37,862-stroke drawing starting from the canvas's top-left corner.
    */
   function along(L, pts, Ph) {
-    var tol = Math.max(1, 0.25 * (+Ph.pen || 6));
+    var tol = Math.max(1, 0.25 * (+Ph.pen || 6)), pen;
     function ev(t, a) { L.push('input motionevent ' + t + ' ' + a[0] + ' ' + a[1]); }
+    function down(a) { pen = a.slice(); ev('DOWN', a); }
+    function move(b) { ev('MOVE', b); pen[0] += (b[0] - pen[0]) / 2; pen[1] += (b[1] - pen[1]) / 2; }
+    function up() { ev('UP', [Math.round(pen[0]), Math.round(pen[1])]); }
     var q = pts.filter(function (a, i) { return !i || a[0] !== pts[i - 1][0] || a[1] !== pts[i - 1][1]; });
     if (q.length === 2) {
       var a = q[0], b = q[1], k = Math.max(1, Math.ceil(Math.log2(Math.hypot(b[0] - a[0], b[1] - a[1]) / tol)));
-      if (k > 4) { ev('DOWN', a); ev('MOVE', b); ev('UP', b); ev('DOWN', b); ev('MOVE', a); ev('UP', a); return; }
-      ev('DOWN', a); for (var j = 0; j < k; j++) ev('MOVE', b); ev('UP', b); return;
+      if (k > 4) { down(a); move(b); up(); down(b); move(a); up(); return; }
+      down(a); for (var j = 0; j < k; j++) move(b); up(); return;
     }
-    var pen = q[0].slice();
-    ev('DOWN', q[0]);
+    down(q[0]);
     for (var i = 1; i < q.length; i++) {
-      for (var n = 0; n < 12 && Math.hypot(q[i][0] - pen[0], q[i][1] - pen[1]) >= tol; n++) {
-        ev('MOVE', q[i]); pen[0] += (q[i][0] - pen[0]) / 2; pen[1] += (q[i][1] - pen[1]) / 2;
-      }
+      for (var n = 0; n < 12 && Math.hypot(q[i][0] - pen[0], q[i][1] - pen[1]) >= tol; n++) move(q[i]);
     }
-    ev('UP', q[q.length - 1]);
+    up();
   }
   function script(strokes, W, H, Ph) {
     function X(p) { return Math.round(inX(Ph, Ph.rx + (p[0] + 0.5) / W * Ph.rw)); }
@@ -1292,7 +1328,7 @@
       for (var k = 0; k < run.length; k++) L.push(STROKE_END);
       run = [];
     }
-    var L = HEAD.concat(['# HeyTea sticker auto-draw: ' + strokes.length + ' strokes' + (Ph.method === 'sw' ? ', each line there and back' : Ph.method === 'mo' ? ', lines as aimed motion events' : Ph.method === 'on' ? ', lines as motion events along each line' : '')]), tool = 0, sid = 0;
+    var L = HEAD.concat(['# HeyTea sticker auto-draw: ' + strokes.length + ' strokes' + (Ph.method === 'sw' ? ', each line there and back' : Ph.method === 'mo' ? ', lines as aimed motion events' : Ph.method === 'on' ? ', lines as motion events along each line' : Ph.method === 'ws' ? ', one swipe per line' : Ph.method === 'pl' ? ', one ' + ms + ' ms swipe per segment' : '')]), tool = 0, sid = 0;
     // start with the brush: a run that begins with the eraser picked would erase its first tile instead
     if (Ph.tx || Ph.ty || (Ph.tx2 || '').trim()) toolSwitch(0, L, Ph);
     strokes.forEach(function (p) {
@@ -1301,6 +1337,19 @@
       if (Ph.method === 'fe') {
         fstroke(L, fpts(p, W, H, Ph), (sid++) % 60000 + 1, Ph);
         if (moves) fstroke(L, fpts(back, W, H, Ph), (sid++) % 60000 + 1, Ph);
+      } else if (Ph.method === 'pl') {
+        // exactly what the old web page wrote: one swipe per segment, all at the same slow speed, never back
+        if (!moves) L.push('input swipe ' + X(p[0]) + ' ' + Y(p[0]) + ' ' + X(p[0]) + ' ' + Y(p[0]) + ' ' + ms);
+        else for (var u = 1; u < p.length; u++) if (X(p[u]) !== X(p[u - 1]) || Y(p[u]) !== Y(p[u - 1])) L.push('input swipe ' + X(p[u - 1]) + ' ' + Y(p[u - 1]) + ' ' + X(p[u]) + ' ' + Y(p[u]) + ' ' + ms);
+      } else if (Ph.method === 'ws') {
+        // one swipe from start to end per line, like the old web page's scripts, but slow enough to arrive:
+        // 40 ms swipes lost up to a third of a long line; 60-300 ms (by length) lose only the last 20-40 px,
+        // and a burst of 108 rows on a 25,000-stroke canvas covered 91% with no line dropped
+        if (!moves) { L.push('input swipe ' + X(p[0]) + ' ' + Y(p[0]) + ' ' + X(p[0]) + ' ' + Y(p[0]) + ' ' + TAP_MS); }
+        else for (var w = 1; w < p.length; w++) {
+          var wl = Math.hypot(X(p[w]) - X(p[w - 1]), Y(p[w]) - Y(p[w - 1]));
+          if (wl) L.push('input swipe ' + X(p[w - 1]) + ' ' + Y(p[w - 1]) + ' ' + X(p[w]) + ' ' + Y(p[w]) + ' ' + Math.round(Math.max(60, Math.min(300, 40 + 0.25 * wl))));
+        }
       } else if (Ph.method === 'mo' || Ph.method === 'on') {
         if (!moves) { dotRun(X(p[0]), Y(p[0])); return; }
         flushDots();
@@ -1327,6 +1376,7 @@
         // drawn like the drawing's lines (HeyTea cuts the end off a stroke otherwise)
         if (Ph.method === 'mo') aimed(L, [[xa, ya], [xb, ya]], Ph);
         else if (Ph.method === 'on') along(L, [[xa, ya], [xb, ya]], Ph);
+        else if (Ph.method === 'ws' || Ph.method === 'pl') L.push('input swipe ' + xa + ' ' + ya + ' ' + xb + ' ' + ya + ' 240');
         else L.push('input swipe ' + xa + ' ' + ya + ' ' + xb + ' ' + ya + ' 200', 'input swipe ' + xb + ' ' + ya + ' ' + xa + ' ' + ya + ' 200');
       }
     }

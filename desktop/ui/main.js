@@ -22,10 +22,14 @@
     { id: 'best', name: 'Best match', auto: true, P: { mode: 'z' } },
     { id: 'detail', name: 'Fine detail', auto: true, P: { mode: 'z', lc: 80, tn: 4 } },
     { id: 'bold', name: 'Bold two-tone', auto: true, P: { mode: 'w' } },
-    { id: 'lines', name: 'Line drawing', auto: false, P: { mode: 'e', sen: 60 } }
+    { id: 'lines', name: 'Line drawing', auto: false, P: { mode: 'e', sen: 60 } },
+    // the old web page's "Outline + fill" with its defaults: brush only (no eraser), rows, then columns over
+    // the darkest parts, then traced outlines, each segment one 800 ms swipe. The style of the drawing
+    // HeyTea accepted (1,640 swipes), against 13,000-37,000 brush and eraser strokes for the sweeps
+    { id: 'classic', name: 'Brush only (like the old web page)', auto: false, swipe: 800, P: { mode: 'b', thr: 140, sen: 60, sm: 1, min: 3, cross: true, era: false } }
   ];
   // what a preset keeps (and what Save as preset stores)
-  var PRESET_KEYS = ['mode', 'br', 'co', 'gm', 'lc', 'ps', 'tn', 'thr', 'sen', 'sm', 'inv', 'dth', 'hl'];
+  var PRESET_KEYS = ['mode', 'br', 'co', 'gm', 'lc', 'ps', 'tn', 'thr', 'sen', 'sm', 'inv', 'dth', 'hl', 'min', 'cross', 'era'];
   var SLIDERS = [
     { k: 'br', label: 'Brightness', min: -100, max: 100 },
     { k: 'co', label: 'Contrast', min: -100, max: 100 },
@@ -86,6 +90,8 @@
     PRESET_KEYS.forEach(function (k) { if (pre.P[k] !== undefined) P[k] = pre.P[k]; });
     var ph = physical(); for (var k in ph) P[k] = ph[k];
     P.fit = item.fit || 'cover';
+    // one swipe per line draws rows across the whole picture, then a vertical touch-up
+    if (penMethod() === 'ws') P.vpass = true;
     return P;
   }
   function matchKey(item) { var ph = physical(); return [item.id, item.presetId, item.fit, ph.rw, ph.rh, ph.pen].join('|'); }
@@ -142,18 +148,23 @@
     }
     var key2 = planKey(item), P = effective(item);
     var res = (await call({ type: 'plan', P: P })).result;
-    item._plan = { key: key2, P: P, res: res, est: estimateFor(res, P) };
+    item._plan = { key: key2, P: P, res: res, est: estimateFor(res, item) };
     item._busy = null;
   }
   function strokesOf(res) { return res.strokes.map(function (s) { var p = s.p.slice(); if (s.er) p.er = 1; return p; }); }
-  function phoneSettings() {
+  function phoneSettings(item) {
     var Ph = S.lineup && S.lineup.Ph ? Object.assign({}, S.lineup.Ph) : Object.assign({}, E.PHONE_DEFAULTS, { rx: 213, ry: 509, rw: 1015, rh: 1428, scw: 1440, sch: 3200, pen: 10.5, esz: 10.5, tx: 561, ty: 2657, ex: 879, ey: 2657 });
-    // 'mo': aimed motion events, exact lines but the finger overshoots them; 'on': motion events along each line
-    Ph.method = S.settings.penMethod === 'on' ? 'on' : 'mo';
+    // 'mo': aimed motion events, exact lines but the finger overshoots them; 'on': motion events along each line;
+    // 'ws': one swipe per line, like the old web page
+    Ph.method = penMethod();
+    // a preset that draws like the old web page brings its own swipes, whatever the setting says
+    var pre = item && presetOf(item);
+    if (pre && pre.swipe) { Ph.method = 'pl'; Ph.dur = pre.swipe; }
     return Ph;
   }
-  function scriptFor(item) { var p = item._plan; return E.script(strokesOf(p.res), p.res.W, p.res.H, phoneSettings()); }
-  function estimateFor(res) { return E.estimate(E.script(strokesOf(res), res.W, res.H, phoneSettings())).sec; }
+  function penMethod() { var m = S.settings.penMethod; return m === 'on' || m === 'ws' ? m : 'mo'; }
+  function scriptFor(item) { var p = item._plan; return E.script(strokesOf(p.res), p.res.W, p.res.H, phoneSettings(item)); }
+  function estimateFor(res, item) { return E.estimate(E.script(strokesOf(res), res.W, res.H, phoneSettings(item))).sec; }
 
   /* ---------- phone ---------- */
 
@@ -682,6 +693,7 @@
     var P = effective(item), keep = {};
     PRESET_KEYS.forEach(function (k) { if (P[k] !== undefined) keep[k] = P[k]; });
     var pre = { id: 'c' + Date.now().toString(36), name: $('#preset-name').value.trim() || 'My preset', auto: false, P: keep };
+    if (presetOf(item).swipe) pre.swipe = presetOf(item).swipe;
     S.presets.push(pre);
     item.presetId = pre.id; item.adj = {}; S.lastPreset = pre.id;
     save(); render(); toast('Saved "' + pre.name + '"');
@@ -724,13 +736,14 @@
   // settings
   $('#settings-btn').addEventListener('click', openSettings);
   $('#phone-chip').addEventListener('click', openSettings);
-  function openSettings() { $('#adb-path').value = S.settings.adb || ''; $('#auto-next').checked = S.settings.autoNext !== false; $('#pen-method').value = S.settings.penMethod === 'on' ? 'on' : 'mo'; renderLineupNote(); $('#settings').showModal(); }
+  function openSettings() { $('#adb-path').value = S.settings.adb || ''; $('#auto-next').checked = S.settings.autoNext !== false; $('#pen-method').value = penMethod(); renderLineupNote(); $('#settings').showModal(); }
   $('#auto-next').addEventListener('change', function () { S.settings.autoNext = this.checked; save(); });
   $('#pen-method').addEventListener('change', function () {
     S.settings.penMethod = this.value; save();
     // swipes take longer, so the time estimates change with the method
-    S.items.forEach(function (i) { if (i._plan && i._plan.res && !i._plan.failed) i._plan.est = estimateFor(i._plan.res); });
-    render();
+    S.items.forEach(function (i) { if (i._plan && i._plan.res && !i._plan.failed) i._plan.est = estimateFor(i._plan.res, i); });
+    // switching to or from one swipe per line adds or drops the vertical touch-up, so plans are redone
+    render(); planLoop();
   });
   $('#adb-path').addEventListener('change', function () { S.settings.adb = this.value.trim(); save(); initAdb(); });
   $('#lineup-btn').addEventListener('click', async function () {
